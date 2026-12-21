@@ -10,6 +10,7 @@ from cehrbert_data.tools.ehrshot_to_omop import (
     create_omop_person,
     convert_code_to_omop_concept,
     extract_value,
+    map_to_standard_concept,
     generate_visit_id,
     drop_duplicate_visits
 )
@@ -254,6 +255,27 @@ class EHRShotUnitTest(unittest.TestCase):
 
         # Compare results
         self.assertEqual(actual_data, expected_data)
+
+    def test_map_to_standard_concept(self):
+        concept = self.spark.createDataFrame([
+            (10, "S", "Measurement"), (11, "S", "Measurement"), (12, None, "Measurement"), (13, "S", "Visit"),
+        ], "concept_id int, standard_concept string, domain_id string")
+        concept_relationship = self.spark.createDataFrame([
+            (10, 10, "Maps to", None),
+            (1, 11, "Maps to", None), (1, 10, "Maps to", None),  # several targets, the lowest wins
+            (2, 13, "Maps to", None),  # visit
+            (3, 10, "Maps to", "D"),  # invalid mapping
+            (4, 12, "Maps to", None),  # the target is not standard
+            (5, 10, "Mapped from", None),
+        ], "concept_id_1 int, concept_id_2 int, relationship_id string, invalid_reason string")
+        data = self.spark.createDataFrame(
+            [(row, c) for row, c in enumerate([10, 1, 1, 2, 3, 4, 5, 0])], "row int, measurement_concept_id int"
+        )
+        actual = map_to_standard_concept(data, concept, concept_relationship, "measurement_concept_id")
+        self.assertEqual(
+            [(r["row"], r["measurement_concept_id"]) for r in actual.sort("row").collect()],
+            [(0, 10), (1, 10), (2, 10), (3, 2), (4, 3), (5, 4), (6, 5), (7, 0)]
+        )
 
     def test_create_omop_person(self):
         # Sample concept data for mapping demographic codes to concept_ids
