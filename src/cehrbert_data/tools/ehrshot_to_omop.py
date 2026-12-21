@@ -419,6 +419,35 @@ def convert_code_to_omop_concept(
     ).select(output_columns)
 
 
+def map_to_standard_concept(
+        data: DataFrame,
+        concept: DataFrame,
+        concept_relationship: DataFrame,
+        field: str
+) -> DataFrame:
+    """
+    Replaces the non-standard concept ids in `field` with the standard ones they map to in OMOP.
+
+    Concepts without a mapping, or that only map to a visit, are kept as they are.
+    """
+    # The lowest concept_id breaks the tie when a concept maps to several standard concepts
+    mapping = concept_relationship.where(
+        (f.col("relationship_id") == "Maps to")
+        & f.col("invalid_reason").isNull()
+        & (f.col("concept_id_1") != f.col("concept_id_2"))
+    ).join(
+        concept.where((f.col("standard_concept") == "S") & (f.col("domain_id") != "Visit")),
+        f.col("concept_id_2") == f.col("concept_id")
+    ).groupBy(
+        f.col("concept_id_1").alias(field)
+    ).agg(
+        f.min("concept_id_2").alias("standard_concept_id")
+    )
+    return data.join(mapping, field, "left_outer").withColumn(
+        field, f.coalesce("standard_concept_id", field)
+    ).drop("standard_concept_id")
+
+
 def generate_visit_id(
         data: DataFrame,
         spark: SparkSession,
@@ -864,6 +893,7 @@ def main(args):
 
     ehr_shot_data = spark.read.parquet(ehr_shot_path)
     concept = spark.read.parquet(os.path.join(args.vocabulary_folder, "concept"))
+    concept_relationship = spark.read.parquet(os.path.join(args.vocabulary_folder, "concept_relationship"))
 
     person = create_omop_person(ehr_shot_data, concept)
     person.write.mode("overwrite").parquet(os.path.join(args.output_folder, "person"))
@@ -898,6 +928,9 @@ def main(args):
                 ).otherwise(f.lit(None).cast(t.IntegerType()))
             )
         else:
+            domain_table = map_to_standard_concept(
+                domain_table, concept, concept_relationship, concept_id_mapping[domain_table_name]
+            )
             # Adding the domain table id
             domain_table = domain_table.withColumn(
                 domain_table_name + "_id",
