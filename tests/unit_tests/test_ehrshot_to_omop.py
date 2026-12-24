@@ -1,5 +1,7 @@
-import unittest
+import argparse
+import os
 import tempfile
+import unittest
 from datetime import datetime
 from pyspark.sql import SparkSession
 from pyspark.sql import functions as f
@@ -12,7 +14,8 @@ from cehrbert_data.tools.ehrshot_to_omop import (
     extract_value,
     map_to_standard_concept,
     generate_visit_id,
-    drop_duplicate_visits
+    drop_duplicate_visits,
+    main
 )
 
 
@@ -113,6 +116,53 @@ class EHRShotUnitTest(unittest.TestCase):
         patient_4_visits = result_df.filter(f.col("patient_id") == 4).select("visit_id").collect()[0].visit_id
         self.assertTrue(
             patient_4_visits > 1000, "Patient 4 should have one generated visit_id."
+        )
+
+    def test_visits_keep_their_recorded_times(self):
+        folder = tempfile.mkdtemp()
+        ehr_shot_file = os.path.join(folder, "ehrshot.csv")
+        with open(ehr_shot_file, "w") as csv:
+            csv.write(
+                ",patient_id,start,end,code,value,unit,visit_id,omop_table\n"
+                "0,1,1980-01-01 00:00:00,,SNOMED/3950001,,,,person\n"
+                # A visit at the end of the day, with an event 10 days after it
+                "1,1,2020-07-10 23:59:00,2020-07-10 23:59:00,Visit/OP,,,11,visit_occurrence\n"
+                "2,1,2020-07-10 23:59:00,,SNOMED/1,,,11,condition_occurrence\n"
+                "3,1,2020-07-20 08:00:00,,SNOMED/1,,,11,condition_occurrence\n"
+                # An outpatient visit whose events span more than 24 hours
+                "4,1,2021-01-05 09:00:00,2021-01-07 10:00:00,Visit/ER,,,12,visit_occurrence\n"
+                "5,1,2021-01-05 10:00:00,,SNOMED/1,,,12,condition_occurrence\n"
+                "6,1,2021-01-07 09:30:00,,SNOMED/1,,,12,condition_occurrence\n"
+            )
+        self.spark.createDataFrame(
+            [(9202, "Outpatient Visit", "OP", "Visit", "Visit", "S"), (9203, "Emergency Room Visit", "ER", "Visit", "Visit", "S"),
+             (5, "Some condition", "1", "Condition", "SNOMED", "S")],
+            ["concept_id", "concept_name", "concept_code", "domain_id", "vocabulary_id", "standard_concept"]
+        ).write.parquet(os.path.join(folder, "concept"))
+        for table in ["concept_relationship", "concept_ancestor"]:
+            self.spark.createDataFrame(
+                [], "concept_id_1 int, concept_id_2 int, relationship_id string, invalid_reason string"
+            ).write.parquet(os.path.join(folder, table))
+
+        output_folder = os.path.join(folder, "omop")
+        main(argparse.Namespace(
+            ehr_shot_file=ehr_shot_file, vocabulary_folder=folder, output_folder=output_folder, refresh_ehrshot=False
+        ))
+
+        def rows(table, *columns):
+            data = self.spark.read.parquet(os.path.join(output_folder, table))
+            return sorted(tuple(row) for row in data.select([f.col(_).cast("string") for _ in columns]).collect())
+
+        self.assertListEqual(
+            [("11", "9202", "2020-07-10 23:59:00", "2020-07-10", "2020-07-10 23:59:00"),
+             ("12", "9203", "2021-01-05 09:00:00", "2021-01-05", "2021-01-07 10:00:00")],
+            rows("visit_occurrence", "visit_occurrence_id", "visit_concept_id", "visit_start_datetime",
+                 "visit_start_date", "visit_end_datetime")
+        )
+        self.assertListEqual(
+            [("11", "2020-07-10 23:59:00", "2020-07-10"), ("11", "2020-07-20 08:00:00", "2020-07-20"),
+             ("12", "2021-01-05 10:00:00", "2021-01-05"), ("12", "2021-01-07 09:30:00", "2021-01-07")],
+            rows("condition_occurrence", "visit_occurrence_id", "condition_start_datetime", "condition_start_date")
         )
 
     def test_drop_duplicate_visits(self):
