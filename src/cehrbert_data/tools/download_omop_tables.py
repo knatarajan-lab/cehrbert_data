@@ -26,6 +26,25 @@ omop_table_dict = {
 }
 
 
+def create_spark_session() -> SparkSession:
+    """
+    Create the spark session that keeps the datetimes as they are in the database.
+
+    The JDBC driver reads them in the default timezone of the JVM and not in the session timezone. If the two differ,
+    all datetimes are shifted, e.g. 23:59 in New York becomes 03:59 of the next day.
+    """
+    spark = (
+        SparkSession.builder.appName("Download OMOP tables")
+        .config("spark.sql.session.timeZone", "UTC")
+        .config("spark.executor.extraJavaOptions", "-Duser.timezone=UTC")
+        .getOrCreate()
+    )
+    # The JVM of the driver is already running with spark-submit, so its timezone can't be set with a config
+    java_timezone = spark.sparkContext._jvm.java.util.TimeZone
+    java_timezone.setDefault(java_timezone.getTimeZone("UTC"))
+    return spark
+
+
 def find_num_of_records(domain_table_name, db_properties, column_name, spark_session):
     table_max_id = (
         spark_session.read.format("jdbc")
@@ -107,11 +126,7 @@ if __name__ == "__main__":
     )
 
     ARGS = parser.parse_args()
-    spark = (
-        SparkSession.builder.appName("Download OMOP tables")
-        .config("spark.sql.session.timeZone", "UTC")
-        .getOrCreate()
-    )
+    spark = create_spark_session()
     domain_table_list = ARGS.domain_table_list
     credential_path = ARGS.credential_path
     download_folder = ARGS.output_folder
