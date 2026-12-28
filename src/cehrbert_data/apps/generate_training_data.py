@@ -25,6 +25,7 @@ from cehrbert_data.utils.spark_utils import (
     construct_artificial_visits,
     invalidate_visit_id,
     exclude_condition_type_concepts,
+    drop_events_after_death,
 )
 from cehrbert_data.utils.logging_utils import add_console_logging
 
@@ -220,6 +221,8 @@ def main(
         visit_occurrence_person = join_visit_occurrence_with_person(visit_occurrence, person)
 
     death = preprocess_domain_table(spark, input_folder, DEATH) if include_death else None
+    if death is not None:
+        patient_ehr_events = drop_events_after_death(patient_ehr_events, death)
 
     # Apply the age security measure
     # We only keep the patient records, whose corresponding age is less than 90
