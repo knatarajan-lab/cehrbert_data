@@ -656,6 +656,17 @@ def replace_concept_ids_with_concept_codes(patient_events: DataFrame, concept: D
     )
 
 
+def drop_events_after_death(patient_events: DataFrame, death: DataFrame) -> DataFrame:
+    """
+    Drops the events that are dated after the day of death.
+    """
+    return patient_events.join(
+        death.select("person_id", "death_date"), "person_id", "left_outer"
+    ).where(
+        F.col("death_date").isNull() | (F.col("date") <= F.col("death_date"))
+    ).drop("death_date")
+
+
 def create_sequence_data_with_att(
         patient_events,
         visit_occurrence,

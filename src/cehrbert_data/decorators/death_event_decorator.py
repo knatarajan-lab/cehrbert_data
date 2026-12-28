@@ -70,6 +70,8 @@ class DeathEventDecorator(PatientEventDecorator):
             .withColumn("visit_rank_order", F.lit(100) + F.col("visit_rank_order"))
             .withColumn("priority", F.lit(DEATH_TOKEN_PRIORITY))
             .withColumn("event_group_id", F.lit(NA))
+            # The last visit can end after the recorded death, the time must not go backwards
+            .withColumn("death_date", F.greatest("death_date", "date"))
             .drop("max_visit_occurrence_id")
         )
 
@@ -103,10 +105,6 @@ class DeathEventDecorator(PatientEventDecorator):
 
         time_token_udf = F.udf(att_func, T.StringType())
 
-        death_events = death_records.withColumn(
-            "death_date",
-            F.when(F.col("death_date") < F.col("date"), F.col("date")).otherwise(F.col("death_date")),
-        )
         if self._att_type in (AttType.ETHOS, AttType.COMET):
             # ETHOS/CoMET time tokens are expressed in minutes (death is only known to the day here)
             time_delta_expr = F.datediff("death_date", "date") * F.lit(24 * 60)
@@ -116,7 +114,7 @@ class DeathEventDecorator(PatientEventDecorator):
             time_token_expr = time_token_udf("time_delta")
 
         death_events = (
-            death_events.withColumn("time_delta", time_delta_expr)
+            death_records.withColumn("time_delta", time_delta_expr)
             .withColumn("standard_concept_id", time_token_expr)
             .withColumn("priority", F.lit(ATT_TOKEN_PRIORITY))
             .withColumn("unit", F.lit(NA))
@@ -129,7 +127,18 @@ class DeathEventDecorator(PatientEventDecorator):
             .unionByName(death_records, allowMissingColumns=True)
             .unionByName(ve_records, allowMissingColumns=True)
         )
-        new_tokens = new_tokens.drop("death_date")
+        # Same convention as the visits: they start at midnight and end at 23:59
+        end_of_day = F.expr("CAST(death_date AS TIMESTAMP) + INTERVAL 1 DAY - INTERVAL 1 MINUTE")
+        new_tokens = (
+            new_tokens.withColumn("date", F.col("death_date"))
+            .withColumn("date_in_week", (F.unix_timestamp("date") / F.lit(24 * 60 * 60 * 7)).cast("int"))
+            .withColumn(
+                "datetime",
+                F.when(F.col("standard_concept_id").isin(DEATH_TOKEN, VE_TOKEN), end_of_day)
+                .otherwise(F.to_timestamp("death_date"))
+            )
+            .drop("death_date")
+        )
         new_tokens = self.try_persist_data(
             new_tokens,
             os.path.join(self.get_name(), "death_events")
